@@ -4,9 +4,11 @@ use std::time::Instant;
 use anyhow::{Result, bail, anyhow};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
-use wasmtime::{Engine, Linker, Module, ResourceLimiter, Store, Val, Config, OptLevel};
-use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
-use wasmtime_wasi::p1::{self, WasiP1Ctx};
+use wasmrt_core::features::Features;
+use wasmrt_core::interp::{self, Instance, ResourceLimits, Value as WasmValue};
+use wasmrt_core::module::{self as wasm, Extern, Module};
+use wasmrt_core::types::ValType;
+use wasmrt_core::wasi;
 
 #[derive(Parser)]
 #[command(name = "rsxtk", version)]
@@ -77,59 +79,60 @@ enum Commands {
 #[value(rename_all = "lowercase")]
 enum BuildTarget { Wasi, Wasm, Wat }
 
-struct MyState { wasi: WasiP1Ctx, budget: GuestBudget }
+/// The engine is wasmrt (open-work 3; owner: "wasmrt is ready", 2026-11-30): an interpreter, so there
+/// is nothing to configure but the language a module is judged against — every proposal wasmrt has.
+struct Engine { features: Features }
 
-/// One budget for EVERYTHING a guest grows: all its memories and all its tables, together
-/// (review N1: per-object caps let a module declaring 60 memories and 60 tables take 5.6 GB under a
-/// 64 MiB setting). A growth that would pass the budget is refused, so `memory.grow` / `table.grow`
-/// return -1 and an oversized declaration fails to instantiate.
-struct GuestBudget { limit: usize, used: usize }
+fn create_engine() -> Result<Engine> {
+    Ok(Engine { features: Features::all() })
+}
 
 /// What one table element costs the host: a funcref / externref slot is one pointer.
 const TABLE_ELEMENT_BYTES: usize = std::mem::size_of::<usize>();
 
-impl GuestBudget {
-    fn take(&mut self, bytes: usize) -> bool {
-        match self.used.checked_add(bytes) {
-            Some(total) if total <= self.limit => { self.used = total; true }
-            _ => false,
-        }
-    }
+/// Decodes and validates `bytes`: nothing runs before validation.
+fn compile(engine: &Engine, bytes: &[u8]) -> Result<Module> {
+    wasm::decode_validated(bytes, &engine.features).map_err(|e| anyhow!("{}", e))
 }
 
-impl ResourceLimiter for GuestBudget {
-    fn memory_growing(&mut self, current: usize, desired: usize, _max: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(self.take(desired.saturating_sub(current)))
-    }
-    fn table_growing(&mut self, current: usize, desired: usize, _max: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(self.take(desired.saturating_sub(current).saturating_mul(TABLE_ELEMENT_BYTES)))
-    }
+/// An instance whose guest sees the module's folder as `.` — READ-ONLY unless `--allow-write`
+/// (review S1: a module saved into a shared folder could rewrite every file beside it) — plus
+/// stdout / stderr and arguments, never the environment, with its memories and tables capped by
+/// `sandbox` and no time limit (owner, 2026-11-20).
+///
+/// ⚠️ PARITY GAPS against the wasmtime build (open-work 3), for the owner: (1) stdin — wasmrt's
+/// WASI reads only bytes handed over before the run, so the guest gets an empty stdin, not the live
+/// one; (2) the budget — wasmrt caps memories and tables separately, so the one `--max-memory`
+/// budget is applied to each (memory bytes; table slots × pointer size), up to twice it in all.
+fn instantiate(module: Module, module_path: &Path, sandbox: Sandbox) -> Result<(Instance, wasi::SharedCtx)> {
+    let mut ctx = wasi::WasiCtx::new()
+        .ok_or_else(|| anyhow!("❌ no OS entropy: rsxtk will not run a guest with a predictable random source"))?
+        .with_args(std::env::args());
+    let rights = if sandbox.allow_write { wasi::fs::rights::READ_WRITE } else { wasi::fs::rights::READ_ONLY };
+    let dir = module_path.parent().unwrap_or(Path::new("."));
+    ctx.preopen_dir(dir, ".", rights)
+        .map_err(|errno| anyhow!("❌ could not give the guest '{}' (WASI errno {})", dir.display(), errno))?;
+    let shared = wasi::shared(ctx);
+    let imports = wasi::link(&module, &shared).map_err(|e| anyhow!("{}", e))?;
+    let limits = ResourceLimits {
+        max_memory_bytes: sandbox.max_memory_bytes,
+        max_table_elems: sandbox.max_memory_bytes / TABLE_ELEMENT_BYTES,
+        max_iterations: 0,
+        ..ResourceLimits::defaults()
+    };
+    let instance = Instance::new_with(module, imports, limits).map_err(|e| anyhow!("{}", e))?;
+    Ok((instance, shared))
 }
 
-/// A linker with WASI preview 1, and a store whose guest sees the module's folder as `.` —
-/// READ-ONLY unless `--allow-write` (review S1: a module saved into a shared folder could rewrite
-/// every file beside it) — plus stdio and arguments, never the environment, with its memories
-/// capped by `sandbox`.
-fn new_store(engine: &Engine, module_path: &Path, sandbox: Sandbox) -> Result<(Linker<MyState>, Store<MyState>)> {
-    let mut linker: Linker<MyState> = Linker::new(engine);
-    p1::add_to_linker_sync(&mut linker, |state| &mut state.wasi)?;
-    let mut builder = WasiCtxBuilder::new();
-    builder.inherit_stdio().inherit_args();
-    let perms = if sandbox.allow_write { FsPerms::ReadWrite } else { FsPerms::ReadOnly };
-    builder.preopened_dir(module_path.parent().unwrap(), ".", perms)?;
-    let budget = GuestBudget { limit: sandbox.max_memory_bytes, used: 0 };
-    let mut store = Store::new(engine, MyState { wasi: builder.build_p1(), budget });
-    store.limiter(|state| &mut state.budget);
-    Ok((linker, store))
-}
-
-fn create_engine() -> Result<Engine> {
-    let mut config = Config::new();
-    config.cranelift_opt_level(OptLevel::Speed);
-    config.wasm_simd(true);
-    config.wasm_bulk_memory(true);
-    config.wasm_multi_memory(true);
-    Ok(Engine::new(&config)?)
+/// A guest call's outcome as rsxtk reports it, the same in `run` and `mod`: `proc_exit(0)` is a
+/// clean finish; `proc_exit(N)` is the error "Exited status: N" (rsxtk exits 1, as 1.0.0 does —
+/// exit codes are part of the promised CLI); any other trap is an error.
+fn guest_outcome<T>(result: interp::Result<T>, shared: &wasi::SharedCtx) -> Result<Option<T>> {
+    match shared.borrow().exit_code() {
+        Some(0) => Ok(None),
+        Some(status) => bail!("Exited status: {}", status),
+        None => result.map(Some).map_err(|e| anyhow!("{}", e)),
+    }
 }
 
 fn main() -> Result<()> {
@@ -182,32 +185,27 @@ fn run_wasm(engine: &Engine, path: &Path, sandbox: Sandbox) -> Result<()> {
 fn run_wasm_mod(engine: &Engine, path: &Path, args: Vec<String>, sandbox: Sandbox) -> Result<()> {
     let abs_path = fs::canonicalize(path)?;
     let module = load_module(engine, &abs_path)?;
+    let func_name = args.first().cloned();
+    let sig = func_name.as_ref().and_then(|name| exported_func(&module, name));
 
-    let (linker, mut store) = new_store(engine, &abs_path, sandbox)?;
-    let instance = linker.instantiate(&mut store, &module)?;
+    let (mut instance, shared) = instantiate(module, &abs_path, sandbox)?;
 
-    if args.is_empty() {
+    let Some(func_name) = func_name else {
         print_info(engine, &abs_path)?;
         println!("💡 Tip: Use 'rsxtk mod <path> <function> [args]' to execute.");
         return Ok(());
-    }
+    };
+    let (index, func_type) = sig.ok_or_else(|| anyhow!("Func '{}' not found", func_name))?;
 
-    let func_name = &args[0];
-    let func = instance.get_func(&mut store, func_name)
-        .ok_or_else(|| anyhow!("Func '{}' not found", func_name))?;
-    
-    let func_type = func.ty(&store);
-    let param_tys = func_type.params();
-    
     let mut wasm_params = Vec::new();
-    for (i, ty) in param_tys.enumerate() {
+    for (i, ty) in func_type.params.iter().enumerate() {
         if i + 1 >= args.len() { bail!("Missing argument for parameter {}", i); }
         let val = &args[i + 1];
-        wasm_params.push(match ty {
-            wasmtime::ValType::I32 => Val::I32(val.parse()?),
-            wasmtime::ValType::I64 => Val::I64(val.parse()?),
-            wasmtime::ValType::F32 => Val::F32(val.parse::<f32>()?.to_bits()),
-            wasmtime::ValType::F64 => Val::F64(val.parse::<f64>()?.to_bits()),
+        wasm_params.push(match *ty {
+            ValType::I32 => interp::i32_value(val.parse()?),
+            ValType::I64 => interp::i64_value(val.parse()?),
+            ValType::F32 => interp::f32_value(val.parse()?),
+            ValType::F64 => interp::f64_value(val.parse()?),
             _ => bail!("Unsupported parameter type"),
         });
     }
@@ -216,32 +214,26 @@ fn run_wasm_mod(engine: &Engine, path: &Path, args: Vec<String>, sandbox: Sandbo
         bail!("❌ '{}' takes {} argument(s); {} were given.", func_name, wasm_params.len(), args.len() - 1);
     }
 
-    let mut results = vec![Val::I32(0); func_type.results().len()];
-    match func.call(&mut store, &wasm_params, &mut results) {
-        Ok(()) => print_val_results(&results),
-        // A guest that calls proc_exit (review 2, D3: `mod … _start` with exit 0 failed with a backtrace).
-        Err(e) => guest_exit(e)?,
-    }
+    // A guest that calls proc_exit (review 2, D3: `mod … _start` with exit 0 failed with a backtrace).
+    let outcome = guest_outcome(instance.invoke_index(index, &wasm_params), &shared)?;
+    if let Some(results) = outcome { print_val_results(&results, &func_type.results); }
     Ok(())
 }
 
-/// What a guest's trap means for rsxtk, the same in `run` and `mod`: `proc_exit(0)` is a clean
-/// finish; `proc_exit(N)` is the error "Exited status: N" (rsxtk exits 1, as 1.0.0 does — exit
-/// codes are part of the promised CLI); anything else is an error.
-fn guest_exit(e: wasmtime::Error) -> Result<()> {
-    match e.downcast::<wasmtime_wasi::I32Exit>() {
-        Ok(status) if status.0 == 0 => Ok(()),
-        Ok(status) => bail!("Exited status: {}", status.0),
-        Err(e) => Err(e.into()),
-    }
+/// The function `name` exports: its index and type.
+fn exported_func(module: &Module, name: &str) -> Option<(u32, wasm::FuncType)> {
+    module.exports.iter().find_map(|e| match &e.ty {
+        Extern::Func(ft) if e.name == name => Some((e.index, ft.clone())),
+        _ => None,
+    })
 }
 
 fn execute_module(engine: &Engine, module: Module, abs_path: &Path, sandbox: Sandbox) -> Result<()> {
-    let (linker, mut store) = new_store(engine, abs_path, sandbox)?;
-    let instance = linker.instantiate(&mut store, &module)?;
+    let has_start = exported_func(&module, "_start").is_some();
+    let (mut instance, shared) = instantiate(module, abs_path, sandbox)?;
 
-    if let Some(func) = instance.get_func(&mut store, "_start") {
-        if let Err(e) = func.call(&mut store, &[], &mut []) { guest_exit(e)?; }
+    if has_start {
+        guest_outcome(instance.invoke("_start", &[]), &shared)?;
     } else {
         println!("💡 Library module loaded.");
         print_info(engine, abs_path)?;
@@ -257,22 +249,22 @@ fn load_module(engine: &Engine, path: &Path) -> Result<Module> {
             // made them rebuild each other).
             let path = &fs::canonicalize(path)?;
             let (artifact, _) = build_and_cache_script(engine, path)?;
-            match Module::new(engine, &fs::read(&artifact)?) {
+            match compile(engine, &fs::read(&artifact)?) {
                 Ok(module) => Ok(module),
                 // A damaged cache (review H10: truncated by a crash or a full disk) is dropped and
                 // the script built once more; a second failure is reported.
                 Err(_) => {
                     let _ = fs::remove_file(artifact.with_file_name("source.id"));
                     let (artifact, _) = build_and_cache_script(engine, path)?;
-                    Ok(Module::new(engine, &fs::read(artifact)?)?)
+                    compile(engine, &fs::read(artifact)?)
                 }
             }
         },
         "wat" => {
             let bytes = fs::read(path)?;
-            Ok(Module::new(engine, &wat::parse_bytes(without_bom(&bytes))?)?)
+            compile(engine, &wat::parse_bytes(without_bom(&bytes))?)
         },
-        "wasm" => Ok(Module::new(engine, &fs::read(path)?)?),
+        "wasm" => compile(engine, &fs::read(path)?),
         // A .cwasm is precompiled native code that the engine would run without validating it,
         // outside the sandbox. rsxtk never loads one (owner, 2026-11-19).
         "cwasm" => bail!(
@@ -367,7 +359,7 @@ fn build_and_cache_script(engine: &Engine, script_path: &Path) -> Result<(PathBu
     let mut module = walrus::Module::from_buffer(&fs::read(&wasm_output)?)?;
     let optimized_wasm = module.emit_wasm();
 
-    Module::validate(engine, &optimized_wasm)
+    compile(engine, &optimized_wasm)
         .map_err(|e| anyhow!("The optimized module of '{}' does not validate: {}", script_path.display(), e))?;
     // Module first, then its fingerprint: an interrupted run leaves no fingerprint, so the next
     // run rebuilds instead of trusting a half-written module.
@@ -788,15 +780,27 @@ fn init_script(name: &str, is_mod: bool) -> Result<()> {
     Ok(())
 }
 
-fn print_val_results(results: &[Val]) {
-    for res in results {
-        match res {
-            Val::I32(v) => println!("{}", v),
-            Val::I64(v) => println!("{}", v),
-            Val::F32(v) => println!("{}", f32::from_bits(*v)),
-            Val::F64(v) => println!("{}", f64::from_bits(*v)),
-            _ => println!("{:?}", res),
+fn print_val_results(results: &[WasmValue], types: &[ValType]) {
+    for (&res, ty) in results.iter().zip(types) {
+        match *ty {
+            ValType::I32 => println!("{}", interp::as_i32(res)),
+            ValType::I64 => println!("{}", interp::as_i64(res)),
+            ValType::F32 => println!("{}", interp::as_f32(res)),
+            ValType::F64 => println!("{}", interp::as_f64(res)),
+            _ => println!("0x{:x}", res),
         }
+    }
+}
+
+/// A value type as wasmtime printed it (`info` and `mod` show these).
+fn type_name(ty: &ValType) -> String {
+    match *ty {
+        ValType::I32 => "i32".into(),
+        ValType::I64 => "i64".into(),
+        ValType::F32 => "f32".into(),
+        ValType::F64 => "f64".into(),
+        ValType::V128 => "v128".into(),
+        _ => format!("{:?}", ty).to_lowercase(),
     }
 }
 
@@ -809,18 +813,18 @@ fn print_info(engine: &Engine, path: &Path) -> Result<()> {
 
     println!("🚀 User Callable Functions:");
     let mut count = 0;
-    for export in module.exports() {
-        if let Some(func_type) = export.ty().func() {
+    for export in &module.exports {
+        if let Extern::Func(func_type) = &export.ty {
             count += 1;
-            let params: Vec<String> = func_type.params().map(|t| t.to_string()).collect();
-            let results: Vec<String> = func_type.results().map(|t| t.to_string()).collect();
+            let params: Vec<String> = func_type.params.iter().map(type_name).collect();
+            let results: Vec<String> = func_type.results.iter().map(type_name).collect();
             let res_str = if results.is_empty() { String::new() } else { format!(" -> {}", results.join(", ")) };
-            println!("  - {}({}){}", export.name(), params.join(", "), res_str);
+            println!("  - {}({}){}", export.name, params.join(", "), res_str);
         }
     }
     if count == 0 { println!("  (None)"); }
 
-    let has_wasi = module.imports().any(|i| i.module() == "wasi_snapshot_preview1" || i.module().starts_with("wasi:"));
+    let has_wasi = module.imports.iter().any(|i| i.module == "wasi_snapshot_preview1" || i.module.starts_with("wasi:"));
     println!("\n🛠️  WASI Support: {}", if has_wasi { "Yes" } else { "No" });
     println!("────────────────────────────────────────\n");
 
@@ -1277,7 +1281,7 @@ fn optimize_wasm(engine: &Engine, input: &Path, output: Option<PathBuf>) -> Resu
     let bytes = fs::read(input)?;
     // Review H8: walrus panics (exit 101) on some invalid modules; validate first, so an invalid
     // input is a named refusal and nothing is written.
-    Module::validate(engine, &bytes)
+    compile(engine, &bytes)
         .map_err(|e| anyhow!("❌ '{}' is not a valid WebAssembly module: {}", input.display(), e))?;
     let mut module = walrus::Module::from_buffer(&bytes)?;
     // Without -o the input is replaced, as documented — atomically, so it is never half-written.

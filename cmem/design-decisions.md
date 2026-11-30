@@ -127,8 +127,19 @@ Dated; the reason travels with the rule. Created 2026-09-20 from `Cargo.toml` co
 
 ## The wasmrt switch (planned, owner decisions)
 
-- 🔒 **Not yet (owner, 2026-11-20):** much more work on wasmrt/wazmrt comes before a decision; the
-  switch is not started or proposed until the owner says wasmrt is ready (open-work 3).
+- **Started (owner, 2026-11-30: "wasmrt is ready"),** replacing the 2026-11-20 "not yet". Port on
+  branch `wasmrt-switch`: `wasmrt-core` 4.0.0 (no dependencies, no C, no `unsafe`); `max_iterations`
+  0 (no time limit); the budget applied to memories and to tables (×pointer) separately — up to
+  twice it in all, until C57; stdin not live until C56.
+- **Measured 2026-11-30** (win-x64, i9-13980HX, release builds of 1.0.1 `main` vs the port; one
+  process per run, 20 interleaved rounds, median ms; wasmtime compiles every run — no `.cwasm`):
+  floor `--version` 346 vs **213**; `mod` f()=42 167 vs **118**; hello WASI `.wat` 209 vs **146**;
+  `sum(1e6)` 327 vs **236**; `sum(1e7)` **343** vs 513; Rust hello 69 KB `.wasm` 402 vs **228**
+  (cached `.rs` the same); Rust `fib(27)` 398 vs **250**; Rust sort+hash map 101 KB **417** vs 653
+  (wasmtime's range 166–689: noisy). Size: `rsxtk.exe` 14.5 MB vs **5.6 MB**; crates 269 vs **182**;
+  the wasmtime release build from clean 227 s. Outputs identical on every workload. Reading: wasmrt
+  wins whatever is start-up bound (most scripts), loses sustained compute (tens of millions of ops).
+  Not yet: linux-x64, more rounds for the noisy rows, memory use.
 
 - 🔒 rsxtk takes **wasmrt** by default through the native `wasmrt-core` rlib — no C ABI (owner;
   wasmrt `cmem/loaders.md`).

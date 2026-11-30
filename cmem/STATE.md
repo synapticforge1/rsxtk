@@ -1,6 +1,6 @@
 # STATE: rsxtk
 
-Updated: 2026-11-20, at the end of the session
+Updated: 2026-11-30, the wasmrt switch ported and measured
 
 ## Version
 - Released: 1.0.1 on 2026-11-20 (crates.io, by CI in the owner's order; run 44813275188)
@@ -24,8 +24,8 @@ Updated: 2026-11-20, at the end of the session
 - Platforms passed (at cb2a6e7): win-x64, linux-x64 (Ubuntu 26.04.1 under WSL 2)
 
 ## Next
-- Nothing scheduled; ask the owner. The wasmrt switch (open-work 3) waits until the owner says
-  wasmrt is ready (2026-11-20: much more work on wasmrt/wazmrt first).
+- The wasmrt switch (open-work 3), on branch `wasmrt-switch`: ported and measured 2026-11-30;
+  waiting on wasmrt's answers to C56 (stdin) and C57 (grow caps), then the owner's decision.
 
 ## Waiting on owner
 - The test machines for the platforms marked `pending` in `platforms.md`.
