@@ -132,7 +132,20 @@ Dated; the reason travels with the rule. Created 2026-09-20 from `Cargo.toml` co
   `max_iterations` 0 (no time limit); `inherit_stdin()` (C56); one byte budget for memories and
   tables, 8 bytes an entry, as rsxtk always promised (C57, H47); `max_table_elems` = budget / 8.
   C56 and C57 verified on 5.0.3 and closed by rsxtk 2026-12-04; suite 90/90 on win-x64.
-- **Measured again on 5.0.3, 2026-12-04** (same method, 20 rounds, narrow ranges this time):
+- **linux-x64, 5.0.3, 2026-12-04 — the engine comparison to quote** (WSL 2 Ubuntu 26.04.1, clean
+  clones, 20 interleaved rounds, median ms; a process starts in ~1 ms here, so these are the engines):
+  floor 1.1 vs **0.9**; `mod` f()=42 1.5 vs **1.0**; hello `.wat` 3.3 vs **1.1**; `sum(1e6)` **2.2**
+  vs 24.2 (11×); `sum(1e7)` **4.2** vs 240.3 (57×); Rust hello 69 KB 38.7 vs **2.1** (cached `.rs`
+  36.8 vs **2.1**: wasmtime compiles the module every run); Rust `fib(27)` 39.2 vs **27.6**; Rust
+  sort+hash map **56.0** vs 363.4 (6.5×). Peak RSS (MB, median of 5): `--version` 7.1 vs **5.8**;
+  `.wat` runs ~15 vs **7.6**; Rust modules 17.5–20.4 vs **6.9–9.3**. Size 15.3 vs **5.9 MB**. Suite
+  97/97, clippy 0, every gate (licences.txt regenerated: −88 wasmtime/Cranelift, +wasmrt-core).
+  C56 / C57 checks pass on Linux too. Reading: wasmrt wins start-up, small and short programs and
+  memory; wasmtime wins any real computation, by 6–60×.
+- ⚠️ **The Windows timings below are mostly process start-up** (~190–330 ms per run on this
+  machine, against ~1 ms on Linux), which grew with the binary's size (14.5 vs 5.6 MB): likely the
+  antivirus scanning each launch — UNMEASURED. They understate wasmrt's compute cost; quote Linux.
+- **Measured again on 5.0.3, 2026-12-04** (win-x64, same method, 20 rounds, narrow ranges):
   floor 327 vs **194**; `mod` f()=42 326 vs **193**; hello `.wat` 319 vs **192**; `sum(1e6)` 321 vs
   **218**; `sum(1e7)` **325** vs 457; Rust hello 359 vs **190** (cached `.rs` 363 vs **196**); Rust
   `fib(27)` 357 vs **224**; Rust sort+hash map **382** vs 598. Size 5.6 MB, 182 crates.

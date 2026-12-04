@@ -25,8 +25,8 @@ Updated: 2026-12-04, wasmrt 5.0.3 verified on the switch branch
 
 ## Next
 - The wasmrt switch (open-work 3), branch `wasmrt-switch` on wasmrt-core 5.0.3: C56 / C57 fixed,
-  verified and closed 2026-12-04; suite 90/90 (win-x64); measured. Left: linux-x64, memory use, the
-  owner's decision, a review.
+  verified and closed 2026-12-04; suite 90/90 win-x64, 97/97 linux-x64; measured on both, with
+  memory. Left: the owner's decision (start-up and memory vs 6–60× slower computation), a review.
 
 ## Waiting on owner
 - The test machines for the platforms marked `pending` in `platforms.md`.
