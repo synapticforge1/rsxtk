@@ -1,10 +1,10 @@
 # STATE: rsxtk
 
-Updated: 2026-12-04, timings sent to wasmrt (C65)
+Updated: 2026-12-04, timings sent to wasmrt (C65); owner commands follow H44; branch pushed
 
 ## Version
 - Released: 1.0.1 on 2026-11-20 (crates.io, by CI in the owner's order; run 44813275188)
-- Working branch: main (`review/1.0.1` merged)
+- Working branch: `wasmrt-switch` (pushed to GitHub, not merged; `main` = `origin/main` 5ac419f)
 
 ## Now
 - 1.0.1 is out: tag, page (Tested on win-x64 + linux-x64), crates.io with its checksum read back;
@@ -30,6 +30,7 @@ Updated: 2026-12-04, timings sent to wasmrt (C65)
   owner's decision (start-up and memory vs 6–60× slower computation), a review.
 
 ## Waiting on owner
+- The wasmrt switch: decide, then "merge to main" (after a review) or leave it on its branch.
 - The test machines for the platforms marked `pending` in `platforms.md`.
 
 ## Read next
