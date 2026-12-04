@@ -128,9 +128,14 @@ Dated; the reason travels with the rule. Created 2026-09-20 from `Cargo.toml` co
 ## The wasmrt switch (planned, owner decisions)
 
 - **Started (owner, 2026-11-30: "wasmrt is ready"),** replacing the 2026-11-20 "not yet". Port on
-  branch `wasmrt-switch`: `wasmrt-core` 4.0.0 (no dependencies, no C, no `unsafe`); `max_iterations`
-  0 (no time limit); the budget applied to memories and to tables (×pointer) separately — up to
-  twice it in all, until C57; stdin not live until C56.
+  branch `wasmrt-switch`, now on `wasmrt-core` **5.0.3** (no dependencies, no C, no `unsafe`):
+  `max_iterations` 0 (no time limit); `inherit_stdin()` (C56); one byte budget for memories and
+  tables, 8 bytes an entry, as rsxtk always promised (C57, H47); `max_table_elems` = budget / 8.
+  C56 and C57 verified on 5.0.3 and closed by rsxtk 2026-12-04; suite 90/90 on win-x64.
+- **Measured again on 5.0.3, 2026-12-04** (same method, 20 rounds, narrow ranges this time):
+  floor 327 vs **194**; `mod` f()=42 326 vs **193**; hello `.wat` 319 vs **192**; `sum(1e6)` 321 vs
+  **218**; `sum(1e7)` **325** vs 457; Rust hello 359 vs **190** (cached `.rs` 363 vs **196**); Rust
+  `fib(27)` 357 vs **224**; Rust sort+hash map **382** vs 598. Size 5.6 MB, 182 crates.
 - **Measured 2026-11-30** (win-x64, i9-13980HX, release builds of 1.0.1 `main` vs the port; one
   process per run, 20 interleaved rounds, median ms; wasmtime compiles every run — no `.cwasm`):
   floor `--version` 346 vs **213**; `mod` f()=42 167 vs **118**; hello WASI `.wat` 209 vs **146**;

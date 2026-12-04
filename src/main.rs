@@ -97,17 +97,17 @@ fn compile(engine: &Engine, bytes: &[u8]) -> Result<Module> {
 
 /// An instance whose guest sees the module's folder as `.` — READ-ONLY unless `--allow-write`
 /// (review S1: a module saved into a shared folder could rewrite every file beside it) — plus
-/// stdout / stderr and arguments, never the environment, with its memories and tables capped by
-/// `sandbox` and no time limit (owner, 2026-11-20).
+/// stdio and arguments, never the environment, with its memories and tables capped by `sandbox`
+/// and no time limit (owner, 2026-11-20).
 ///
-/// ⚠️ PARITY GAPS against the wasmtime build (open-work 3), for the owner: (1) stdin — wasmrt's
-/// WASI reads only bytes handed over before the run, so the guest gets an empty stdin, not the live
-/// one; (2) the budget — wasmrt caps memories and tables separately, so the one `--max-memory`
-/// budget is applied to each (memory bytes; table slots × pointer size), up to twice it in all.
+/// wasmrt 5.0 gives what wasmtime did here: the live stdin, read at each `fd_read` (letter C56,
+/// `inherit_stdin`), and ONE byte budget for all memories and tables, 8 bytes a table entry,
+/// checked at instantiation and at every grow (letters C57, H47).
 fn instantiate(module: Module, module_path: &Path, sandbox: Sandbox) -> Result<(Instance, wasi::SharedCtx)> {
     let mut ctx = wasi::WasiCtx::new()
         .ok_or_else(|| anyhow!("❌ no OS entropy: rsxtk will not run a guest with a predictable random source"))?
-        .with_args(std::env::args());
+        .with_args(std::env::args())
+        .inherit_stdin();
     let rights = if sandbox.allow_write { wasi::fs::rights::READ_WRITE } else { wasi::fs::rights::READ_ONLY };
     let dir = module_path.parent().unwrap_or(Path::new("."));
     ctx.preopen_dir(dir, ".", rights)

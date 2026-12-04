@@ -1211,6 +1211,34 @@ const TWO_MEMORIES_WAT: &str = r#"(module
     (memory.grow $b (local.get 0))))
 "#;
 
+/// Reads up to 100 bytes from fd 0 and writes them to fd 1.
+const ECHO_WAT: &str = r#"(module
+  (import "wasi_snapshot_preview1" "fd_read" (func $r (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $w (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (func (export "_start")
+    (i32.store (i32.const 0) (i32.const 64)) (i32.store (i32.const 4) (i32.const 100))
+    (drop (call $r (i32.const 0) (i32.const 0) (i32.const 1) (i32.const 8)))
+    (i32.store (i32.const 4) (i32.load (i32.const 8)))
+    (drop (call $w (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 12)))))
+"#;
+
+/// A guest reads the stdin rsxtk was given ("its arguments and stdio", README). On wasmrt 4.0.0 a
+/// guest's stdin was always empty (workspace letter C56); 5.0's `inherit_stdin` reads it live.
+#[test]
+fn a_guest_reads_its_stdin() {
+    use std::io::Write;
+    let dir = workdir("guest_stdin");
+    fs::write(dir.join("echo.wat"), ECHO_WAT).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rsxtk")).args(["run", "echo.wat"]).current_dir(&dir)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"hi from stdin\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_ok(&out);
+    assert_eq!(stdout(&out), "hi from stdin\n");
+}
+
 #[test]
 fn max_memory_is_one_budget_for_all_memories_together() {
     // Review N1 (round 2): caps were per memory, so many memories passed the setting many times.

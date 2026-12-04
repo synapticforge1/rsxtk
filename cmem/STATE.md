@@ -1,6 +1,6 @@
 # STATE: rsxtk
 
-Updated: 2026-11-30, the wasmrt switch ported and measured
+Updated: 2026-12-04, wasmrt 5.0.3 verified on the switch branch
 
 ## Version
 - Released: 1.0.1 on 2026-11-20 (crates.io, by CI in the owner's order; run 44813275188)
@@ -24,8 +24,9 @@ Updated: 2026-11-30, the wasmrt switch ported and measured
 - Platforms passed (at cb2a6e7): win-x64, linux-x64 (Ubuntu 26.04.1 under WSL 2)
 
 ## Next
-- The wasmrt switch (open-work 3), on branch `wasmrt-switch`: ported and measured 2026-11-30;
-  waiting on wasmrt's answers to C56 (stdin) and C57 (grow caps), then the owner's decision.
+- The wasmrt switch (open-work 3), branch `wasmrt-switch` on wasmrt-core 5.0.3: C56 / C57 fixed,
+  verified and closed 2026-12-04; suite 90/90 (win-x64); measured. Left: linux-x64, memory use, the
+  owner's decision, a review.
 
 ## Waiting on owner
 - The test machines for the platforms marked `pending` in `platforms.md`.
