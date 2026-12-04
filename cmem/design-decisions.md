@@ -225,6 +225,8 @@ Dated; the reason travels with the rule. Created 2026-09-20 from `Cargo.toml` co
   email exception and its widening (H28); now `working-rules.md` § Privacy.
 - **2026-11-10** — the owner's "commit" / "push" / "release" written into `INDEX.md` by the
   workspace on the owner's direction (H34); moved unchanged to `working-rules.md` on 2026-11-19.
+  🔒 Amended 2026-11-27 (owner, letter H44; adopted here 2026-12-04): "push" pushes the working
+  branch only; "merge to main" is its own word (merge, push `main`, delete the merged branch).
 - 🔒 **2026-11-19 — the owner's memory guide** (letter H38, `../workspace/cmem/memory-guide.md`):
   `STATE.md` added; `INDEX.md` cut from 8.9 KB to a router, its policy, triggers, tooling and owner
   commands moved to the new `working-rules.md`; the ★ block moved unchanged to

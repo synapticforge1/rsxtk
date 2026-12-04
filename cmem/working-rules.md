@@ -134,9 +134,14 @@ When the owner says:
 - **"commit"** — first run "update the project memory files" (re-derive this repo's `cmem/` from
   its current state; empty the scratchpad), then commit to the branch being worked on. Nothing is
   pushed.
-- **"push"** — perform "commit", then merge the branch into `main`, then push `main` (and the
-  working branch) to GitHub (`origin`) and read it back with `git ls-remote`.
-- **"release"** — perform "push", then the release process: the workspace's
+- **"push"** — perform "commit", then push the working branch to ITS OWN branch on GitHub
+  (`origin`) and read it back with `git ls-remote`. Nothing is merged; `main` does not change
+  (owner, 2026-11-27, letter H44; on `main` already, "push" pushes `main`).
+- **"merge to main"** — perform "push", then, in this order: merge the work branch into `main`;
+  push `main` to GitHub and read it back; delete the work branch on GitHub, then locally with
+  `git branch -d` (never `-D`). Only the branch just merged is deleted; release and review branches
+  kept as a record stay, and old branches are cleared only on the owner's word (H44).
+- **"release"** — perform "merge to main" when the work is on a work branch, then the release process: the workspace's
   `release-process.md` §§ 5–8 — CI checks first, then CI pushes the tag, then the GitHub Release
   page from the tag, then the publish to the registry — recorded in `cmem/release.md` § "Release
   History" (newest first). The level (patch / minor / major) is the owner's: ask if it was not given.
