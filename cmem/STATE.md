@@ -1,6 +1,6 @@
 # STATE: rsxtk
 
-Updated: 2026-12-04, timings sent to wasmrt (C65); owner commands follow H44; branch pushed
+Updated: 2026-12-04, timings sent to wasmrt (C65); opt-level measured (3 / 2 / s / z)
 
 ## Version
 - Released: 1.0.1 on 2026-11-20 (crates.io, by CI in the owner's order; run 44813275188)
@@ -31,6 +31,8 @@ Updated: 2026-12-04, timings sent to wasmrt (C65); owner commands follow H44; br
 
 ## Waiting on owner
 - The wasmrt switch: decide, then "merge to main" (after a review) or leave it on its branch.
+- The release `opt-level`: 3 (now), 2 (recommended: −3% size, same speed) or "s" (−22%, compute +25–48%);
+  design-decisions.md § The wasmrt switch.
 - The test machines for the platforms marked `pending` in `platforms.md`.
 
 ## Read next

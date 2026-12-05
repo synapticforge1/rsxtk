@@ -142,6 +142,16 @@ Dated; the reason travels with the rule. Created 2026-09-20 from `Cargo.toml` co
   97/97, clippy 0, every gate (licences.txt regenerated: −88 wasmtime/Cranelift, +wasmrt-core).
   C56 / C57 checks pass on Linux too. Reading: wasmrt wins start-up, small and short programs and
   memory; wasmtime wins any real computation, by 6–60×.
+- **`opt-level` measured, 2026-12-04** (owner: "compare size versus speed"; branch `c231034`, overridden by
+  `CARGO_PROFILE_RELEASE_OPT_LEVEL`, `Cargo.toml` unchanged; linux-x64 timings, 20 interleaved rounds, median ms).
+  Size MB linux / win: **3** 6.19 / 5.87; **2** 5.98 / 5.68 (−3%); **s** 4.90 / 4.53 (−21–23%); **z** 4.44 /
+  3.94 (−28–33%). Start-up and short programs ~1–2 ms at every level. `sum(1e7)` 240 / 243 / 301 / 505;
+  `fib(27)` 27.5 / 27.2 / 34.7 / 48.1; sort+map 357 / 354 / 529 / 762 — `s` +25–48%, `z` +75–114% on compute.
+  Peak RSS within 0.8 MB. wasmrt's own `"s"` does not apply here: a dependency is built with rsxtk's profile.
+  Recommended 2 (free 3%); the owner's call, open. Seen in the same builds: the binary holds ~320 local paths
+  (295 from `~/.cargo/registry/src`, i.e. dependency panic locations); wasmrt's `-Z translate-remapped-path-…`
+  covers only std's. Harmless while rsxtk ships no binaries (a user's build holds the user's own paths); a
+  prebuilt binary would need `--remap-path-prefix` or `trim-paths`.
 - ⚠️ **The Windows timings below are mostly process start-up** (~190–330 ms per run on this
   machine, against ~1 ms on Linux), which grew with the binary's size (14.5 vs 5.6 MB): likely the
   antivirus scanning each launch — UNMEASURED. They understate wasmrt's compute cost; quote Linux.

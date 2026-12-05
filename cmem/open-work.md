@@ -10,8 +10,8 @@ reused; closed items are in [archive/open-work-closed.md](archive/open-work-clos
   Measured on win-x64 and linux-x64 (owner: "run under linux also"), with peak memory
   (`design-decisions.md` § The wasmrt switch): wasmrt wins start-up, short programs and memory;
   wasmtime wins real computation 6–60×. Both platforms' timings sent to wasmrt to investigate
-  (letter C65, 2026-12-04; owner's request); re-measure on the version it names. Left: the owner's
-  decision, then a review. History: 2026-11-20 "not yet". The plan was: measure first (rlib size; end-to-end time wasmtime vs wasmrt,
+  (letter C65, 2026-12-04; owner's request); re-measure on the version it names. `opt-level` 3 / 2 / s / z
+  measured 2026-12-04 (the choice is the owner's). Left: the owner's decision, then a review. History: 2026-11-20 "not yet". The plan was: measure first (rlib size; end-to-end time wasmtime vs wasmrt,
   interleaved), then swap `wasmtime` + `wasmtime-wasi` for `wasmrt-core`; keep `wat` /
   `wasmprinter` / `walrus`. Owner decision that rsxtk goes first with wasmtk (2026-09-20). The
   referee is `cargo test` (engine-agnostic assertions); it must pass unchanged after the swap.
