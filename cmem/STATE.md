@@ -1,6 +1,6 @@
 # STATE: rsxtk
 
-Updated: 2026-12-04, timings sent to wasmrt (C65); opt-level measured (3 / 2 / s / z)
+Updated: 2026-12-04, opt-level measured; comparison re-run at opt-level 3; both added to C65
 
 ## Version
 - Released: 1.0.1 on 2026-11-20 (crates.io, by CI in the owner's order; run 44813275188)

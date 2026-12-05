@@ -152,6 +152,11 @@ Dated; the reason travels with the rule. Created 2026-09-20 from `Cargo.toml` co
   (295 from `~/.cargo/registry/src`, i.e. dependency panic locations); wasmrt's `-Z translate-remapped-path-…`
   covers only std's. Harmless while rsxtk ships no binaries (a user's build holds the user's own paths); a
   prebuilt binary would need `--remap-path-prefix` or `trim-paths`.
+- **Re-run at `opt-level` 3 set explicitly, 2026-12-04** (owner; fresh builds `main` `5ac419f` vs `d68742d`):
+  linux repeats the run above within 1–4% (`sum(1e7)` 4.2 vs 239.2; Rust hello 37.9 vs **2.1**; sort+map **58.1**
+  vs 366.9; RSS 7.1–20.4 vs **5.5–9.3** MB; 16.08 vs **6.19 MB**). Windows start-up was ~250–330 ms for both
+  builds this time, so wasmrt's start-up lead there vanished: launch noise, not engine. Both runs and the
+  `opt-level` table were added to letter C65 (owner: "put that in the letter to wasmrt").
 - ⚠️ **The Windows timings below are mostly process start-up** (~190–330 ms per run on this
   machine, against ~1 ms on Linux), which grew with the binary's size (14.5 vs 5.6 MB): likely the
   antivirus scanning each launch — UNMEASURED. They understate wasmrt's compute cost; quote Linux.
