@@ -4,7 +4,7 @@ Updated: 2026-12-04, opt-level measured; comparison re-run at opt-level 3; both 
 
 ## Version
 - Released: 1.0.1 on 2026-11-20 (crates.io, by CI in the owner's order; run 44813275188)
-- Working branch: `wasmrt-switch` (pushed to GitHub, not merged; `main` = `origin/main` 5ac419f)
+- Working branch: `wasmrt-switch`, not merged (on GitHub; the latest commits wait for "push" — see `git status -sb`); `main` = `origin/main` 5ac419f
 
 ## Now
 - 1.0.1 is out: tag, page (Tested on win-x64 + linux-x64), crates.io with its checksum read back;
