@@ -118,6 +118,7 @@ fn instantiate(module: Module, module_path: &Path, sandbox: Sandbox) -> Result<(
         max_memory_bytes: sandbox.max_memory_bytes,
         max_table_elems: sandbox.max_memory_bytes / TABLE_ELEMENT_BYTES,
         max_iterations: 0,
+        max_call_depth: GUEST_CALL_DEPTH,
         ..ResourceLimits::defaults()
     };
     let instance = Instance::new_with(module, imports, limits).map_err(|e| anyhow!("{}", e))?;
@@ -135,7 +136,27 @@ fn guest_outcome<T>(result: interp::Result<T>, shared: &wasi::SharedCtx) -> Resu
     }
 }
 
+/// How deep a guest's calls may nest. wasmrt's default is 512; wasmtime let 1.0.1's guests reach
+/// ~16,380 frames, so a recursion that ran there runs here too (review B1 of the wasmrt switch).
+const GUEST_CALL_DEPTH: usize = 16_384;
+
+/// The native stack rsxtk runs on. wasmrt's interpreter recurses on the host stack for every guest
+/// call (measured ~1.7 KB a frame on linux-x64), so the default main-thread stack (1 MiB on Windows,
+/// 8 MiB on Linux) overflows — an abort, not an error — long before `GUEST_CALL_DEPTH`. 16 KiB a
+/// frame leaves a wide margin; the OS reserves this address space and commits pages only as used.
+const ENGINE_STACK_BYTES: usize = GUEST_CALL_DEPTH * 16 * 1024;
+
 fn main() -> Result<()> {
+    std::thread::Builder::new()
+        .name("rsxtk".into())
+        .stack_size(ENGINE_STACK_BYTES)
+        .spawn(run_cli)
+        .map_err(|e| anyhow!("❌ could not start rsxtk's {} MiB stack: {}", ENGINE_STACK_BYTES >> 20, e))?
+        .join()
+        .unwrap_or_else(|_| Err(anyhow!("❌ rsxtk's worker thread stopped unexpectedly")))
+}
+
+fn run_cli() -> Result<()> {
     let cli = Cli::parse();
     let engine = create_engine()?;
     let sandbox = Sandbox {
@@ -282,7 +303,7 @@ fn load_module(engine: &Engine, path: &Path) -> Result<Module> {
 /// is run (cached as `.tk/<stem>/<stem>.wasm`) and Cargo's own output. A script without `fn main`
 /// is a library module (`initmod`) and is mirrored as a `cdylib`; otherwise it is a binary.
 /// A `build.rs` and an `rsc/` folder beside the script are mirrored with it. The cache is plain
-/// wasm, validated before it is written and again by `Module::new` on every run — never a `.cwasm`.
+/// wasm, validated before it is written and again by `compile` on every run — never a `.cwasm`.
 fn build_and_cache_script(engine: &Engine, script_path: &Path) -> Result<(PathBuf, PathBuf)> {
     let stem = script_stem(script_path)?;
     check_script_name(stem)?;
@@ -792,7 +813,7 @@ fn print_val_results(results: &[WasmValue], types: &[ValType]) {
     }
 }
 
-/// A value type as wasmtime printed it (`info` and `mod` show these).
+/// A value type as rsxtk 1.0 printed it (`info` and `mod` show these; kept across the engine switch).
 fn type_name(ty: &ValType) -> String {
     match *ty {
         ValType::I32 => "i32".into(),

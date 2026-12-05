@@ -1239,6 +1239,32 @@ fn a_guest_reads_its_stdin() {
     assert_eq!(stdout(&out), "hi from stdin\n");
 }
 
+const RECURSE_WAT: &str = r#"(module
+  (func $sum (export "sum") (param $n i32) (result i32)
+    (if (result i32) (i32.eqz (local.get $n))
+      (then (i32.const 0))
+      (else (i32.add (local.get $n) (call $sum (i32.sub (local.get $n) (i32.const 1))))))))
+"#;
+
+/// Review B1 of the wasmrt switch: wasmrt's default cap of 512 frames refused recursions 1.0.1 ran
+/// (wasmtime reached ~16,380), and the main thread's stack would have aborted the process long
+/// before such a cap. Both depths below fail with the defaults; past the cap is a named error.
+#[test]
+fn a_guest_recurses_as_deep_as_on_wasmtime() {
+    let dir = workdir("b1_depth");
+    fs::write(dir.join("rec.wat"), RECURSE_WAT).unwrap();
+    let shallow = rsxtk(&dir, &["mod", "rec.wat", "sum", "1000"]);
+    assert_ok(&shallow);
+    assert_eq!(stdout(&shallow).trim(), "500500");
+    let deep = rsxtk(&dir, &["mod", "rec.wat", "sum", "16000"]);
+    assert_ok(&deep);
+    assert_eq!(stdout(&deep).trim(), "128008000");
+    let too_deep = rsxtk(&dir, &["mod", "rec.wat", "sum", "100000"]);
+    assert_fails(&too_deep);
+    assert_eq!(too_deep.status.code(), Some(1), "an abort is not a named error:\n{}", stderr(&too_deep));
+    assert!(stderr(&too_deep).contains("call stack exhausted"), "{}", stderr(&too_deep));
+}
+
 #[test]
 fn max_memory_is_one_budget_for_all_memories_together() {
     // Review N1 (round 2): caps were per memory, so many memories passed the setting many times.

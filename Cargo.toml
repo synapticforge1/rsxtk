@@ -34,10 +34,16 @@ walrus = "0.24.4"
 reqwest = { version = "0.13.1", default-features = false, features = ["blocking", "json", "http2", "native-tls"] }
 
 # The dev profile (clippy and `cargo test`) keeps line tables for backtraces but no full debug
-# info: wasmtime and Cranelift's debug info was most of a 4.3 GB target dir (2026-11-19). Only
-# rsxtk's own builds read this; `cargo install` uses the release profile.
+# info: the old engine's debug info was most of a 4.3 GB target dir (2026-11-19). Only rsxtk's own
+# builds read this; `cargo install` uses the release profile.
 [profile.dev]
 debug = "line-tables-only"
+
+# The interpreter is optimized even in the dev profile: unoptimized, it takes ~43 KB of native stack
+# per guest call (release ~1.7 KB), so the tests would measure a stack no user's build has (review
+# B1 of the wasmrt switch).
+[profile.dev.package.wasmrt-core]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

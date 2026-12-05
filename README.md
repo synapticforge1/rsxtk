@@ -49,7 +49,7 @@ cargo install rsxtk --locked
 -   **📦 Resource Folder (`rsc/`)**: Keep local assets (HTML, CSV, JSON, etc.) in an `rsc/` folder next to your script. Read them at run time through the sandbox, or embed them at compile time with `include_str!("rsc/…")` / `include_bytes!`. A symlink to a file in `rsc/` is followed when the script is built: the file it points to is copied into the build, so keep only files you trust there. A symlink to a folder in `rsc/` is not supported: running the script stops with an error naming it.
 -   **🔨 build.rs Support**: A `build.rs` next to your script is used as the script's Cargo build script (code generation, `cargo:rustc-env`, and so on).
 -   **🔍 Auto-Dependency Versioning**: Adding a dependency without a version fetches the latest release from crates.io. A crate crates.io does not know is an error; if crates.io cannot be reached, `*` is written with a warning so you can pin a version later.
--   **🚀 WASI Preview 1**: Runs on `wasmtime` 50 with `wasmtime-wasi` preview-1, including WASI exit-status handling.
+-   **🚀 WASI Preview 1**: Runs on `wasmrt-core`, a WebAssembly interpreter written in pure Rust with no `unsafe` code, with its WASI preview-1 support, including WASI exit-status handling. Being an interpreter, it starts a module almost at once and uses little memory, but long computations run slower than they would on a compiling runtime.
 - **Smart Entry**: Attempts to run via `_start` (WASI). If missing, automatically lists callable functions.
 - **Library Mode**: Use `mod` to call specific functions with arguments from the CLI.
 - **Rich Metadata**: `info` command provides detailed function signatures (params and return types).
@@ -128,7 +128,7 @@ rsxtk csrun my_script.rs
 | `clean` | `rsxtk clean` | Wipes the `.tk` build cache. |
 | `info` | `rsxtk info <file>` | Shows exported functions with their signatures, and whether the module uses WASI. |
 
-**The sandbox** (`run`, `mod`, `bench`): a guest sees its own folder as `.`, **read-only**, plus its arguments and stdio — never your environment variables. Pass `--allow-write` to let it create, change and delete files in that folder (for example `rsxtk run --allow-write report.rs`); keep modules from elsewhere in a folder of their own before you do. All of a guest's memories and tables together may use at most 4096 MiB; `--max-memory <MiB>` changes that budget (a `memory.grow` or `table.grow` past it returns -1). There is no time limit: a guest that loops forever runs until you stop it with Ctrl-C.
+**The sandbox** (`run`, `mod`, `bench`): a guest sees its own folder as `.`, **read-only**, plus its arguments (rsxtk's own command line, so the program name and the module's path as you typed it) and stdio — never your environment variables. Pass `--allow-write` to let it create, change and delete files in that folder (for example `rsxtk run --allow-write report.rs`); keep modules from elsewhere in a folder of their own before you do. All of a guest's memories and tables together may use at most 4096 MiB; `--max-memory <MiB>` changes that budget (a `memory.grow` or `table.grow` past it returns -1). Calls may nest 16,384 deep; a deeper recursion stops with "call stack exhausted". There is no time limit: a guest that loops forever runs until you stop it with Ctrl-C.
 
 ---
 
@@ -165,7 +165,7 @@ When you run a script, `rsxtk` performs the following steps:
     -   A change to the script, `build.rs` or anything in `rsc/` triggers a rebuild.
 3.  **'run' option**
     - **Compilation**: Invokes `cargo` to target `wasm32-wasip1` (release).
-    - **Optimization**: Passes the result through Walrus, validates it, and caches it as `.tk/<script>/<script>.wasm`. Later runs reuse it until the script changes, skipping `cargo`; the module is validated and compiled by Cranelift on each run.
+    - **Optimization**: Passes the result through Walrus, validates it, and caches it as `.tk/<script>/<script>.wasm`. Later runs reuse it until the script changes, skipping `cargo`; the module is validated on each run before it is interpreted.
     - **Sandboxing**: Runs the artifact in a WASI sandbox with the script's own folder pre-opened as `.` for file access.
 4.  **'csrun' option**: runs the cargo -Z script from the nightly version of rust
 
@@ -239,10 +239,10 @@ A `build.rs` is a normal program that Cargo compiles and runs on your machine du
 * Ensure the WASM target is installed: `rustup target add wasm32-wasip1`.
 * **Clean Cache**: If builds become corrupted, run `rsxtk clean`.
 
-### 4. Wasmtime Execution Errors
-* **"magic header not detected"**: the file is not a WebAssembly binary — for example WAT text saved with a `.wasm` name. Give a text module the `.wat` extension, or convert it with `rsxtk convert <file>.wat`.
+### 4. Execution Errors
+* **"not a WebAssembly binary (bad magic)"**: the file is not a WebAssembly binary — for example WAT text saved with a `.wasm` name. Give a text module the `.wat` extension, or convert it with `rsxtk convert <file>.wat`.
 * **".cwasm … does not run it"**: rsxtk no longer runs precompiled `.cwasm` files (they skip validation). Run the `.wasm`, `.wat` or `.rs` they were made from. A `.tk/` cache from an older rsxtk is rebuilt automatically.
 
-### 5. Wasmtime Version Compatibility
+### 5. Runtime Compatibility
 
-`rsxtk` uses **wasmtime 50.x** with its default features turned off. That keeps C libraries such as `aws-lc-sys` (which needs **NASM** and **cmake**) out of the build: installing rsxtk needs only a Rust toolchain, which compiles wasmtime's two small C helper files itself.
+`rsxtk` runs modules on **wasmrt-core 5.x**, which is pure Rust with no dependencies and no C code: installing rsxtk needs only a Rust toolchain, with no C compiler, NASM or cmake.
