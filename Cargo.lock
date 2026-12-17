@@ -1483,9 +1483,9 @@ dependencies = [
 
 [[package]]
 name = "wasmrt-core"
-version = "5.0.3"
+version = "5.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ea43692783265b67660a691458265e6c7b1f3e2f654bff6109544b8877f480f"
+checksum = "04fd469393ebdae733ed16a9573c6a65cadad0effb9f00851bd4a7b0f9c7e444"
 
 [[package]]
 name = "wast"

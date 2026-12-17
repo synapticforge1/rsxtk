@@ -1265,6 +1265,76 @@ fn a_guest_recurses_as_deep_as_on_wasmtime() {
     assert!(stderr(&too_deep).contains("call stack exhausted"), "{}", stderr(&too_deep));
 }
 
+/// A guest's calls in progress count against `--max-memory` (wasmrt 5.1, letter C66 H2): on wasmrt 5.0.3
+/// a module with 4,000 locals a frame held ~64 MB 2,000 calls deep under an 8 MiB budget; now it stops with
+/// the named error. The same recursion runs under the default budget.
+#[test]
+fn the_frames_of_calls_in_progress_count_against_max_memory() {
+    let dir = workdir("h2_frames");
+    let wat = format!(r#"(module (func $f (export "f") (param $n i32) (result i32) (local {})
+      (if (result i32) (i32.eqz (local.get $n)) (then (i32.const 0))
+        (else (call $f (i32.sub (local.get $n) (i32.const 1)))))))"#, "i64 ".repeat(4000));
+    fs::write(dir.join("frames.wat"), wat).unwrap();
+    let capped = rsxtk(&dir, &["--max-memory", "8", "mod", "frames.wat", "f", "2000"]);
+    assert_eq!(capped.status.code(), Some(1), "{}", stderr(&capped));
+    assert!(stderr(&capped).contains("call stack exhausted"), "{}", stderr(&capped));
+    let roomy = rsxtk(&dir, &["mod", "frames.wat", "f", "2000"]);
+    assert_ok(&roomy);
+    assert_eq!(stdout(&roomy).trim(), "0");
+}
+
+/// Letter C66 S1: on wasmrt 5.0.3, with `--allow-write` and a link to the outside already in the folder, a
+/// guest opened `d`, renamed it away, renamed the link onto `d`, and read outside the folder through its
+/// old fd. Since 5.1 the last open is refused (errno 76, NOTCAPABLE). Each step prints its number and errno
+/// as two characters ('0' + n); then whatever the guest could read.
+const ESCAPE_WAT: &str = r#"(module
+  (import "wasi_snapshot_preview1" "path_open" (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_rename" (func $ren (param i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 64) "d")
+  (data (i32.const 72) "d2")
+  (data (i32.const 80) "l")
+  (data (i32.const 96) "secret.txt")
+  (func $rep (param $tag i32) (param $e i32)
+    (i32.store8 (i32.const 200) (i32.add (i32.const 48) (local.get $tag)))
+    (i32.store8 (i32.const 201) (i32.add (i32.const 48) (local.get $e)))
+    (i32.store (i32.const 16) (i32.const 200)) (i32.store (i32.const 20) (i32.const 2))
+    (drop (call $write (i32.const 1) (i32.const 16) (i32.const 1) (i32.const 8))))
+  (func (export "_start")
+    (local $e i32) (local $fd i32)
+    (local.set $e (call $open (i32.const 3) (i32.const 1) (i32.const 64) (i32.const 1) (i32.const 2)
+      (i64.const 0x1FFFFFFF) (i64.const 0x1FFFFFFF) (i32.const 0) (i32.const 500)))
+    (call $rep (i32.const 1) (local.get $e))
+    (local.set $fd (i32.load (i32.const 500)))
+    (call $rep (i32.const 2) (call $ren (i32.const 3) (i32.const 64) (i32.const 1) (i32.const 3) (i32.const 72) (i32.const 2)))
+    (call $rep (i32.const 3) (call $ren (i32.const 3) (i32.const 80) (i32.const 1) (i32.const 3) (i32.const 64) (i32.const 1)))
+    (local.set $e (call $open (local.get $fd) (i32.const 1) (i32.const 96) (i32.const 10) (i32.const 0)
+      (i64.const 0x1FFFFFFF) (i64.const 0x1FFFFFFF) (i32.const 0) (i32.const 504)))
+    (call $rep (i32.const 4) (local.get $e))
+    (i32.store (i32.const 16) (i32.const 300)) (i32.store (i32.const 20) (i32.const 64))
+    (drop (call $read (i32.load (i32.const 504)) (i32.const 16) (i32.const 1) (i32.const 8)))
+    (i32.store (i32.const 20) (i32.load (i32.const 8)))
+    (drop (call $write (i32.const 1) (i32.const 16) (i32.const 1) (i32.const 8)))))
+"#;
+
+#[test]
+fn a_renamed_link_does_not_take_an_open_folder_outside_the_sandbox() {
+    let root = workdir("s1_escape");
+    let dir = root.join("g");
+    fs::create_dir_all(dir.join("d")).unwrap();
+    fs::create_dir_all(root.join("victim")).unwrap();
+    fs::write(root.join("victim").join("secret.txt"), "SECRETDATA").unwrap();
+    symlink("../victim", &dir.join("l"), true);
+    fs::write(dir.join("esc.wat"), ESCAPE_WAT).unwrap();
+    let out = rsxtk(&root, &["--allow-write", "run", "g/esc.wat"]);
+    assert!(!stdout(&out).contains("SECRETDATA"), "the guest read outside its folder: {}", stdout(&out));
+    assert!(stdout(&out).starts_with("102030"), "with --allow-write the renames succeed: {}", stdout(&out));
+    assert!(stdout(&out).contains("4|"), "the open through the re-pointed fd is NOTCAPABLE: {}", stdout(&out));
+    assert_eq!(fs::read_to_string(root.join("victim").join("secret.txt")).unwrap(), "SECRETDATA");
+}
+
 #[test]
 fn max_memory_is_one_budget_for_all_memories_together() {
     // Review N1 (round 2): caps were per memory, so many memories passed the setting many times.
