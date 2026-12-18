@@ -132,6 +132,13 @@ Dated; the reason travels with the rule. Created 2026-09-20 from `Cargo.toml` co
   `max_iterations` 0 (no time limit); `inherit_stdin()` (C56); one byte budget for memories and
   tables, 8 bytes an entry, as rsxtk always promised (C57, H47); `max_table_elems` = budget / 8.
   C56 and C57 verified on 5.0.3 and closed by rsxtk 2026-12-04; suite 90/90 on win-x64.
+- **2026-12-17, its review:** now `wasmrt-core` **5.1.2** (C66's S1 escape and host aborts fixed there). rsxtk
+  runs on a 64 MiB thread stack with `max_call_depth` 16,384 (1.0.1's guests reached ~16,380 on wasmtime) and
+  builds wasmrt-core at `opt-level` 3 in dev too (debug frames were ~43 KB). The CLI output promise holds across
+  the switch (`mod` prints `V128(n)` / `FuncRef(None)`, `info` `(ref null func)`, as 1.0 did). **1.1.0, not
+  2.0.0** (owner): the README now says what is stable (commands, options, exit codes, `mod` / `info` output, files
+  written, the sandbox) and what may change in a minor (error wording, a guest's errno, accepted proposals,
+  speed); 1.0.1's own tests pass unchanged on the switch.
 - **linux-x64, 5.0.3, 2026-12-04 — the engine comparison to quote** (WSL 2 Ubuntu 26.04.1, clean
   clones, 20 interleaved rounds, median ms; a process starts in ~1 ms here, so these are the engines):
   floor 1.1 vs **0.9**; `mod` f()=42 1.5 vs **1.0**; hello `.wat` 3.3 vs **1.1**; `sum(1e6)` **2.2**

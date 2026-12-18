@@ -134,13 +134,15 @@ rsxtk csrun my_script.rs
 
 ## Breaking Changes
 
-What changed in a way that can break a script or a command line you already use, and what to do. From 1.0.0 on, a change like these comes only with a new major version.
+**What stays stable.** From 1.0.0 on, these change only with a new major version: the commands, their arguments and options; exit codes; the output of `mod` and `info`; the files rsxtk writes; and what a guest may do (its folder, read-only unless `--allow-write`, and the `--max-memory` budget).
 
-### The engine switch (from 1.0.x): wasmtime → wasmrt
+**What may change in a minor version:** the wording of rsxtk's error messages, the WASI error number a guest gets for a refused call, which WebAssembly proposals are accepted, and speed. Each such change is listed below with what to do.
 
-rsxtk now runs modules on wasmrt-core, a WebAssembly interpreter written in Rust, in place of wasmtime. Exit codes, `mod`'s printed results and `info`'s listing are the same; these are not:
+### 1.1.0 (from 1.0.x): the engine is wasmrt
 
-| What changed | Before (1.0.x) | Now | What to do |
+rsxtk now runs modules on wasmrt-core, a WebAssembly interpreter written in Rust, in place of wasmtime. Everything listed as stable above is unchanged. These changed:
+
+| What changed | Before (1.0.x) | Now (1.1.0) | What to do |
 | :--- | :--- | :--- | :--- |
 | A guest that traps | `error while executing at wasm backtrace:` with the frames, then `wasm trap: integer divide by zero` | One line, without a backtrace: `Error: integer divide by zero` (also `unreachable executed`, `out of bounds memory access`, `call stack exhausted`); exit 1 as before | If you match error text, match the new wording |
 | A module that does not decode or validate | `failed to parse WebAssembly module` with the byte offset, or the function and offset | One line without the offset: `decode failed: unexpected end-of-file`, `decode failed: not a WebAssembly binary (bad magic)`, `invalid module: StackUnderflow` | A validator such as `wasm-tools validate` names the place |

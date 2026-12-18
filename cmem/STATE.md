@@ -1,41 +1,38 @@
 # STATE: rsxtk
 
-Updated: 2026-12-04, opt-level measured; comparison re-run at opt-level 3; both added to C65
+Updated: 2026-12-17, the wasmrt switch's review: below-the-floor fixes in; 1.1.0 decided; H5 waits on wasmrt (C71)
 
 ## Version
 - Released: 1.0.1 on 2026-11-20 (crates.io, by CI in the owner's order; run 44813275188)
-- Working branch: `wasmrt-switch`, not merged (on GitHub; the latest commits wait for "push" — see `git status -sb`); `main` = `origin/main` 5ac419f
+- Next: **1.1.0** = the wasmrt switch (owner, 2026-12-17: "a 1.1.0 release once we incorporate and verify the
+  final fixes from wasmrt"). 1.0.1's 89 tests pass on it, no CLI shape changed: the gate allows a minor.
+- Working branch: `review/wasmrt-switch` (local; made from `wasmrt-switch` at e2909b1, which is on GitHub);
+  `main` = `origin/main` 5ac419f. See `git status -sb`.
 
 ## Now
-- 1.0.1 is out: tag, page (Tested on win-x64 + linux-x64), crates.io with its checksum read back;
-  user install works.
-- Full review 2 (owner: "do a full review one more time before releasing", then "scope the open
-  items and fix them before the release") is complete at cb2a6e7: five classes, re-reviews 10–19
-  until empty. It fixed: library detection, script names and versions = Cargo's, build lock,
-  rustfmt limit (tested), guest exit, outputs never through a link, the `.tk` checks and private
-  cache, the per-user lock fallback, the checksum read-back, README Install with `--locked`.
-- win-x64 cargo 89, linux-x64 96 (WSL 2), bun 79, every gate, at cb2a6e7.
-- wasmtime / wasmtime-wasi 50.0.3; `cargo audit` 0 vulnerabilities; no C library in the build.
+- The switch runs on wasmrt-core **5.1.2**. Letter C66 (S1 escape, H1–H4 host aborts / unbudgeted writes) fixed by
+  wasmrt, verified here and closed 2026-12-17. Review fixes B1–B4 and the below-the-floor A1–A8 + B are in
+  (`review-issues.md`); README "Breaking Changes" now states what is stable and has the 1.1.0 table.
+- win-x64 cargo 100, linux-x64 108 (WSL 2), bun 79, every gate.
 
 ## Review
-- Run for: 1.0.1 — complete, released (Review complete: cb2a6e7)
-- Position: done
-- Open issues: see the gitignored `review-issues.md` (recorded per round)
-- Platforms passed (at cb2a6e7): win-x64, linux-x64 (Ubuntu 26.04.1 under WSL 2)
+- Run for: the wasmrt switch (1.1.0) — basic, hardening, licensing, security, privacy run; re-reviews 1–3 done
+- Position: fix-and-verify; next re-review 4 (scoped to 2438382 and the README promise)
+- Open issues: H5 (upstream, letter C71); see the gitignored `review-issues.md`
+- Platforms passed (at the last fix): win-x64, linux-x64 (Ubuntu 26.04.1 under WSL 2)
 
 ## Next
-- The wasmrt switch (open-work 3), branch `wasmrt-switch` on wasmrt-core 5.0.3: C56 / C57 fixed,
-  verified and closed 2026-12-04; suite 90/90 win-x64, 97/97 linux-x64; measured on both, with
-  memory; the timings sent to wasmrt to investigate (C65), re-measure on its answer. Left: the
-  owner's decision (start-up and memory vs 6–60× slower computation), a review.
+- Re-review 4; wasmrt's answer to C71 (H5, C1–C3) → move to its version, verify, re-review, full suite on both
+  platforms, `Review complete`, then the 1.1.0 release on the owner's word.
+- C65 (speed) was answered "released in 5.1.0, sum −26% to −28%": re-measure on 5.1.x and answer it.
 
 ## Waiting on owner
-- The wasmrt switch: decide, then "merge to main" (after a review) or leave it on its branch.
-- The release `opt-level`: 3 (now), 2 (recommended: −3% size, same speed) or "s" (−22%, compute +25–48%);
-  design-decisions.md § The wasmrt switch.
+- "push" / "merge to main" for the switch branch; the release itself.
+- The release `opt-level`: 3 (now), 2 (−3% size, same speed) or "s"; design-decisions.md § The wasmrt switch.
+- Kept for later (owner: "no. not yet"): `wat` could be replaced by `wasmrt_core::wat::assemble`; `wasmprinter`
+  and `walrus` cannot.
 - The test machines for the platforms marked `pending` in `platforms.md`.
 
 ## Read next
-- release.md § 1.0.1: what this release changed and how it ran
-- design-decisions.md § Full review 2: the owner's decisions and the rules the fixes set
-- review-issues.md (gitignored): every finding, round by round
+- review-issues.md (gitignored): every finding of the switch's review, round by round
+- design-decisions.md § The wasmrt switch: measurements and the owner's decisions
