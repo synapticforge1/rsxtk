@@ -1510,3 +1510,160 @@ fn mod_refuses_extra_arguments() {
     assert_fails(&out);
     assert!(stderr(&out).contains("takes 2 argument(s); 3 were given"), "{}", stderr(&out));
 }
+
+// --- below-the-floor items of the wasmrt switch review (A1–A7) ---
+
+/// A module whose start function writes "started" and then exits with `$status`, or returns when
+/// `$status` is -1; it exports `add`.
+fn start_wat(status: i32) -> String {
+    format!(r#"(module
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
+  (memory 1)
+  (data (i32.const 16) "started\n")
+  (func $s
+    (i32.store (i32.const 0) (i32.const 16))
+    (i32.store (i32.const 4) (i32.const 8))
+    (drop (call $fd_write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
+    (if (i32.ge_s (i32.const {status}) (i32.const 0)) (then (call $proc_exit (i32.const {status})))))
+  (start $s)
+  (func (export "add") (param i32 i32) (result i32) (i32.add (local.get 0) (local.get 1))))
+"#)
+}
+
+#[test]
+fn mod_and_info_report_a_closed_stdout_instead_of_panicking() {
+    // Review A1: `println!` panicked when stdout was closed.
+    let dir = workdir("a1_closed_stdout");
+    fs::write(dir.join("lib.wat"), LIB_WAT).unwrap();
+    for args in [&["mod", "lib.wat", "add", "2", "3"][..], &["info", "lib.wat"][..]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rsxtk")).args(args).current_dir(&dir)
+            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        assert_fails(&out);
+        assert!(stderr(&out).contains("could not write to stdout"), "{:?}: {}", args, stderr(&out));
+        assert!(!stderr(&out).contains("panicked"), "{:?}: {}", args, stderr(&out));
+    }
+}
+
+#[test]
+fn an_exit_in_the_start_function_is_the_guests_exit_status() {
+    // Review A2: proc_exit in a start function was "host function trapped".
+    let dir = workdir("a2_start_exit");
+    fs::write(dir.join("zero.wat"), start_wat(0)).unwrap();
+    fs::write(dir.join("three.wat"), start_wat(3)).unwrap();
+    for cmd in [&["run", "zero.wat"][..], &["mod", "zero.wat", "add", "1", "2"][..]] {
+        let out = rsxtk(&dir, cmd);
+        assert_ok(&out);
+        assert_eq!(stdout(&out), "started\n", "{:?}", cmd);
+    }
+    for cmd in [&["run", "three.wat"][..], &["mod", "three.wat", "add", "1", "2"][..]] {
+        let out = rsxtk(&dir, cmd);
+        assert_fails(&out);
+        assert!(stderr(&out).contains("Exited status: 3"), "{:?}: {}", cmd, stderr(&out));
+        assert!(!stderr(&out).contains("trapped"), "{:?}: {}", cmd, stderr(&out));
+    }
+}
+
+#[test]
+fn mod_checks_the_call_before_the_start_function_runs() {
+    // Review A3: the start function ran before `mod` found the function missing or an argument bad.
+    let dir = workdir("a3_mod_checks_first");
+    fs::write(dir.join("s.wat"), start_wat(-1)).unwrap();
+    for cmd in [&["mod", "s.wat", "nosuch"][..], &["mod", "s.wat", "add", "x", "2"][..], &["mod", "s.wat", "add", "1"][..]] {
+        let out = rsxtk(&dir, cmd);
+        assert_fails(&out);
+        assert!(!stdout(&out).contains("started"), "{:?}: {}", cmd, stdout(&out));
+    }
+    let out = rsxtk(&dir, &["mod", "s.wat", "add", "1", "2"]);
+    assert_ok(&out);
+    assert_eq!(stdout(&out), "started\n3\n");
+}
+
+#[test]
+fn mod_names_an_argument_that_does_not_parse() {
+    // Review A4: "invalid digit found in string", with no word of which argument.
+    let dir = workdir("a4_bad_argument");
+    fs::write(dir.join("lib.wat"), LIB_WAT).unwrap();
+    let out = rsxtk(&dir, &["mod", "lib.wat", "add", "2", "x3"]);
+    assert_fails(&out);
+    assert!(stderr(&out).contains("Invalid argument for parameter 1 (i32): 'x3'"), "{}", stderr(&out));
+}
+
+#[test]
+fn mod_prints_v128_and_reference_results_as_1_0_did() {
+    // Review A5: 1.0 printed `V128(<decimal>)` and `FuncRef(None)`; the switch printed hex.
+    let dir = workdir("a5_mod_results");
+    fs::write(dir.join("r.wat"), r#"(module
+  (func $f (export "v") (result v128) (v128.const i64x2 0x102 1))
+  (func (export "nf") (result funcref) (ref.null func))
+  (func (export "ne") (result externref) (ref.null extern))
+  (elem declare func $f)
+  (func (export "f") (result funcref) (ref.func $f)))
+"#).unwrap();
+    for (func, want) in [("v", "V128(18446744073709551874)"), ("nf", "FuncRef(None)"), ("ne", "ExternRef(None)"), ("f", "FuncRef(Some(..))")] {
+        let out = rsxtk(&dir, &["mod", "r.wat", func]);
+        assert_ok(&out);
+        assert_eq!(stdout(&out).trim(), want, "{}", func);
+    }
+}
+
+#[test]
+fn a_wat_error_on_a_long_line_is_printed_short() {
+    // Review A6: the error quoted the whole source line (2 MB for a 2 MB line).
+    let dir = workdir("a6_long_wat_line");
+    let wat = format!("(module (func (call ${})))\n", "a".repeat(300_000));
+    fs::write(dir.join("long.wat"), wat).unwrap();
+    for cmd in [&["run", "long.wat"][..], &["convert", "long.wat"][..]] {
+        let out = rsxtk(&dir, cmd);
+        assert_fails(&out);
+        assert!(stderr(&out).len() < 2_000, "{:?}: {} bytes", cmd, stderr(&out).len());
+        assert!(stderr(&out).contains("characters in all"), "{:?}: {}", cmd, stderr(&out));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wasm_file_is_refused_on_its_first_bytes() {
+    // Review A7: a .wasm was read whole before its magic was checked. A FIFO that writes four
+    // bytes and then stays open shows it: reading it whole would wait until the writer closes.
+    let dir = workdir("a7_magic_first");
+    let fifo = dir.join("x.wasm");
+    assert!(Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let mut f = fs::OpenOptions::new().write(true).open(fifo).unwrap();
+            let _ = f.write_all(b"junk");
+            std::thread::sleep(std::time::Duration::from_secs(20));
+        })
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rsxtk")).args(["run", "x.wasm"]).current_dir(&dir)
+        .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let started = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if started.elapsed() > std::time::Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!("rsxtk read the whole .wasm before checking its magic");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_fails(&out);
+    assert!(stderr(&out).contains("bad magic"), "{}", stderr(&out));
+    drop(writer);
+}
+
+#[test]
+fn info_names_reference_types_as_1_0_did() {
+    // Review B of the wasmrt switch: `info` printed wasmrt's `funcref` where 1.0 printed `(ref null func)`.
+    let dir = workdir("b_info_ref_types");
+    fs::write(dir.join("r.wat"), r#"(module
+  (func (export "f") (param funcref externref) (result i32) (i32.const 1)))
+"#).unwrap();
+    let out = rsxtk(&dir, &["info", "r.wat"]);
+    assert_ok(&out);
+    assert!(stdout(&out).contains("  - f((ref null func), (ref null extern)) -> i32"), "{}", stdout(&out));
+}

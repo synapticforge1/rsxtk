@@ -136,6 +136,18 @@ rsxtk csrun my_script.rs
 
 What changed in a way that can break a script or a command line you already use, and what to do. From 1.0.0 on, a change like these comes only with a new major version.
 
+### The engine switch (from 1.0.x): wasmtime → wasmrt
+
+rsxtk now runs modules on wasmrt-core, a WebAssembly interpreter written in Rust, in place of wasmtime. Exit codes, `mod`'s printed results and `info`'s listing are the same; these are not:
+
+| What changed | Before (1.0.x) | Now | What to do |
+| :--- | :--- | :--- | :--- |
+| A guest that traps | `error while executing at wasm backtrace:` with the frames, then `wasm trap: integer divide by zero` | One line, without a backtrace: `Error: integer divide by zero` (also `unreachable executed`, `out of bounds memory access`, `call stack exhausted`); exit 1 as before | If you match error text, match the new wording |
+| A module that does not decode or validate | `failed to parse WebAssembly module` with the byte offset, or the function and offset | One line without the offset: `decode failed: unexpected end-of-file`, `decode failed: not a WebAssembly binary (bad magic)`, `invalid module: StackUnderflow` | A validator such as `wasm-tools validate` names the place |
+| A write into a read-only folder (no `--allow-write`) | The guest got errno 63 (`EPERM`) | The guest gets errno 76 (`ENOTCAPABLE`) | A guest that checks for 63 should treat 76 the same |
+| Modules wasmtime's settings refused | Refused, for example GC types ("gc types are disabled") or a WASI module without a `memory` export | Run: every proposal wasmrt implements is on | Nothing |
+| Speed | wasmtime compiled each module to native code on every run | The module is interpreted: start-up and short programs are faster, long computation is slower, measured 6 to 60 times on linux-x64 | Expect long-running compute to take longer |
+
 ### 1.0.0 (from 0.5.x)
 
 | What changed | Before (0.5.x) | Now (1.0.0) | What to do |

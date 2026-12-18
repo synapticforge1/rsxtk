@@ -10,6 +10,15 @@ use wasmrt_core::module::{self as wasm, Extern, Module};
 use wasmrt_core::types::ValType;
 use wasmrt_core::wasi;
 
+/// One line of rsxtk's own output. `println!` panics when stdout is closed or full (an abort under
+/// `panic = "abort"`); here a write that fails is a named error instead (review A1 of the wasmrt switch).
+macro_rules! out {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        writeln!(std::io::stdout(), $($arg)*).map_err(|e| anyhow!("❌ could not write to stdout: {}", e))
+    }};
+}
+
 #[derive(Parser)]
 #[command(name = "rsxtk", version)]
 struct Cli {
@@ -95,6 +104,29 @@ fn compile(engine: &Engine, bytes: &[u8]) -> Result<Module> {
     wasm::decode_validated(bytes, &engine.features).map_err(|e| anyhow!("{}", e))
 }
 
+/// A `.wasm` file's module. Its first four bytes are checked before the rest is read, so a large
+/// file that is not WebAssembly is refused without loading it whole (review A7 of the wasmrt switch).
+fn read_wasm(engine: &Engine, path: &Path) -> Result<Module> {
+    use std::io::Read as _;
+    let mut head = Vec::with_capacity(4);
+    fs::File::open(path)?.take(4).read_to_end(&mut head)?;
+    if head != b"\0asm" { return compile(engine, &head); }
+    compile(engine, &fs::read(path)?)
+}
+
+/// The binary of WebAssembly text. A syntax error quotes its source line, so a line kept to
+/// `WAT_ERROR_LINE_CHARS` characters (review A6: a 2 MB line was printed whole).
+fn wat_to_wasm(text: &[u8]) -> Result<Vec<u8>> {
+    const WAT_ERROR_LINE_CHARS: usize = 200;
+    wat::parse_bytes(without_bom(text)).map(|b| b.into_owned()).map_err(|e| {
+        let lines: Vec<String> = e.to_string().lines().map(|line| match line.char_indices().nth(WAT_ERROR_LINE_CHARS) {
+            Some((cut, _)) => format!("{} … ({} characters in all)", &line[..cut], line.chars().count()),
+            None => line.to_string(),
+        }).collect();
+        anyhow!("{}", lines.join("\n"))
+    })
+}
+
 /// An instance whose guest sees the module's folder as `.` — READ-ONLY unless `--allow-write`
 /// (review S1: a module saved into a shared folder could rewrite every file beside it) — plus
 /// stdio and arguments, never the environment, with its memories and tables capped by `sandbox`
@@ -103,7 +135,10 @@ fn compile(engine: &Engine, bytes: &[u8]) -> Result<Module> {
 /// wasmrt 5.0 gives what wasmtime did here: the live stdin, read at each `fd_read` (letter C56,
 /// `inherit_stdin`), and ONE byte budget for all memories and tables, 8 bytes a table entry,
 /// checked at instantiation and at every grow (letters C57, H47).
-fn instantiate(module: Module, module_path: &Path, sandbox: Sandbox) -> Result<(Instance, wasi::SharedCtx)> {
+///
+/// `None` when the module's start function called `proc_exit(0)`: a clean finish, as in `run`. Any
+/// other exit during start-up is "Exited status: N" (review A2: it was "host function trapped").
+fn instantiate(module: Module, module_path: &Path, sandbox: Sandbox) -> Result<Option<(Instance, wasi::SharedCtx)>> {
     let mut ctx = wasi::WasiCtx::new()
         .ok_or_else(|| anyhow!("❌ no OS entropy: rsxtk will not run a guest with a predictable random source"))?
         .with_args(std::env::args())
@@ -121,8 +156,10 @@ fn instantiate(module: Module, module_path: &Path, sandbox: Sandbox) -> Result<(
         max_call_depth: GUEST_CALL_DEPTH,
         ..ResourceLimits::defaults()
     };
-    let instance = Instance::new_with(module, imports, limits).map_err(|e| anyhow!("{}", e))?;
-    Ok((instance, shared))
+    match Instance::new_with(module, imports, limits) {
+        Ok(instance) => Ok(Some((instance, shared))),
+        Err(e) => guest_outcome::<()>(Err(e), &shared).map(|_| None),
+    }
 }
 
 /// A guest call's outcome as rsxtk reports it, the same in `run` and `mod`: `proc_exit(0)` is a
@@ -142,9 +179,12 @@ const GUEST_CALL_DEPTH: usize = 16_384;
 
 /// The native stack rsxtk runs on. wasmrt's interpreter recurses on the host stack for every guest
 /// call (measured ~1.7 KB a frame on linux-x64), so the default main-thread stack (1 MiB on Windows,
-/// 8 MiB on Linux) overflows — an abort, not an error — long before `GUEST_CALL_DEPTH`. 16 KiB a
-/// frame leaves a wide margin; the OS reserves this address space and commits pages only as used.
-const ENGINE_STACK_BYTES: usize = GUEST_CALL_DEPTH * 16 * 1024;
+/// 8 MiB on Linux) overflows — an abort, not an error — long before `GUEST_CALL_DEPTH`. 4 KiB a
+/// frame, 64 MiB: every deep shape (call, call_indirect, call_ref, try_table, throw, 16 i64
+/// parameters) ran 16,383 deep in release and debug builds on win-x64 and linux-x64, and on
+/// win-x64 still did at 2 KiB a frame (review A8; it was 16 KiB, 256 MiB). The OS reserves this
+/// address space and commits pages only as used.
+const ENGINE_STACK_BYTES: usize = GUEST_CALL_DEPTH * 4 * 1024;
 
 fn main() -> Result<()> {
     std::thread::Builder::new()
@@ -206,27 +246,26 @@ fn run_wasm(engine: &Engine, path: &Path, sandbox: Sandbox) -> Result<()> {
 fn run_wasm_mod(engine: &Engine, path: &Path, args: Vec<String>, sandbox: Sandbox) -> Result<()> {
     let abs_path = fs::canonicalize(path)?;
     let module = load_module(engine, &abs_path)?;
-    let func_name = args.first().cloned();
-    let sig = func_name.as_ref().and_then(|name| exported_func(&module, name));
-
-    let (mut instance, shared) = instantiate(module, &abs_path, sandbox)?;
-
-    let Some(func_name) = func_name else {
+    // Nothing of the guest runs until the call is known to be well formed: its start function used
+    // to run first, even for a function that does not exist or arguments that do not parse (review A3).
+    let Some(func_name) = args.first() else {
         print_info(engine, &abs_path)?;
-        println!("💡 Tip: Use 'rsxtk mod <path> <function> [args]' to execute.");
+        out!("💡 Tip: Use 'rsxtk mod <path> <function> [args]' to execute.")?;
         return Ok(());
     };
-    let (index, func_type) = sig.ok_or_else(|| anyhow!("Func '{}' not found", func_name))?;
+    let (index, func_type) = exported_func(&module, func_name).ok_or_else(|| anyhow!("Func '{}' not found", func_name))?;
 
     let mut wasm_params = Vec::new();
     for (i, ty) in func_type.params.iter().enumerate() {
         if i + 1 >= args.len() { bail!("Missing argument for parameter {}", i); }
         let val = &args[i + 1];
+        // Review A4: a value that does not parse names its parameter.
+        let bad = |e: &dyn std::fmt::Display| anyhow!("Invalid argument for parameter {} ({}): '{}': {}", i, type_name(ty), val, e);
         wasm_params.push(match *ty {
-            ValType::I32 => interp::i32_value(val.parse()?),
-            ValType::I64 => interp::i64_value(val.parse()?),
-            ValType::F32 => interp::f32_value(val.parse()?),
-            ValType::F64 => interp::f64_value(val.parse()?),
+            ValType::I32 => interp::i32_value(val.parse().map_err(|e| bad(&e))?),
+            ValType::I64 => interp::i64_value(val.parse().map_err(|e| bad(&e))?),
+            ValType::F32 => interp::f32_value(val.parse().map_err(|e| bad(&e))?),
+            ValType::F64 => interp::f64_value(val.parse().map_err(|e| bad(&e))?),
             _ => bail!("Unsupported parameter type"),
         });
     }
@@ -235,9 +274,10 @@ fn run_wasm_mod(engine: &Engine, path: &Path, args: Vec<String>, sandbox: Sandbo
         bail!("❌ '{}' takes {} argument(s); {} were given.", func_name, wasm_params.len(), args.len() - 1);
     }
 
+    let Some((mut instance, shared)) = instantiate(module, &abs_path, sandbox)? else { return Ok(()) };
     // A guest that calls proc_exit (review 2, D3: `mod … _start` with exit 0 failed with a backtrace).
     let outcome = guest_outcome(instance.invoke_index(index, &wasm_params), &shared)?;
-    if let Some(results) = outcome { print_val_results(&results, &func_type.results); }
+    if let Some(results) = outcome { print_val_results(&results, &func_type.results)?; }
     Ok(())
 }
 
@@ -251,12 +291,12 @@ fn exported_func(module: &Module, name: &str) -> Option<(u32, wasm::FuncType)> {
 
 fn execute_module(engine: &Engine, module: Module, abs_path: &Path, sandbox: Sandbox) -> Result<()> {
     let has_start = exported_func(&module, "_start").is_some();
-    let (mut instance, shared) = instantiate(module, abs_path, sandbox)?;
+    let Some((mut instance, shared)) = instantiate(module, abs_path, sandbox)? else { return Ok(()) };
 
     if has_start {
         guest_outcome(instance.invoke("_start", &[]), &shared)?;
     } else {
-        println!("💡 Library module loaded.");
+        out!("💡 Library module loaded.")?;
         print_info(engine, abs_path)?;
     }
     Ok(())
@@ -283,9 +323,9 @@ fn load_module(engine: &Engine, path: &Path) -> Result<Module> {
         },
         "wat" => {
             let bytes = fs::read(path)?;
-            compile(engine, &wat::parse_bytes(without_bom(&bytes))?)
+            compile(engine, &wat_to_wasm(&bytes)?)
         },
-        "wasm" => compile(engine, &fs::read(path)?),
+        "wasm" => read_wasm(engine, path),
         // A .cwasm is precompiled native code that the engine would run without validating it,
         // outside the sandbox. rsxtk never loads one (owner, 2026-11-19).
         "cwasm" => bail!(
@@ -797,20 +837,33 @@ fn init_script(name: &str, is_mod: bool) -> Result<()> {
         other => other?,
     };
     std::io::Write::write_all(&mut file, content.as_bytes())?;
-    println!("✨ Initialized {}", filename);
+    out!("✨ Initialized {}", filename)?;
     Ok(())
 }
 
-fn print_val_results(results: &[WasmValue], types: &[ValType]) {
+/// `mod`'s results, one a line, as rsxtk 1.0 printed them (review A5 of the wasmrt switch): numbers
+/// as numbers, a `v128` as `V128(<its 128 bits as a decimal>)`, a null reference as `FuncRef(None)`,
+/// `ExternRef(None)`, …; a reference to something is `FuncRef(Some(..))` (1.0 printed engine handles).
+fn print_val_results(results: &[WasmValue], types: &[ValType]) -> Result<()> {
     for (&res, ty) in results.iter().zip(types) {
         match *ty {
-            ValType::I32 => println!("{}", interp::as_i32(res)),
-            ValType::I64 => println!("{}", interp::as_i64(res)),
-            ValType::F32 => println!("{}", interp::as_f32(res)),
-            ValType::F64 => println!("{}", interp::as_f64(res)),
-            _ => println!("0x{:x}", res),
+            ValType::I32 => out!("{}", interp::as_i32(res))?,
+            ValType::I64 => out!("{}", interp::as_i64(res))?,
+            ValType::F32 => out!("{}", interp::as_f32(res))?,
+            ValType::F64 => out!("{}", interp::as_f64(res))?,
+            ValType::V128 => out!("V128({})", res)?,
+            _ => {
+                let kind = match *ty {
+                    ValType::FUNCREF | ValType::FUNCREF_NN | ValType::NULLFUNCREF | ValType::NULLFUNCREF_NN => "FuncRef",
+                    ValType::EXTERNREF | ValType::EXTERNREF_NN | ValType::NULLEXTERNREF | ValType::NULLEXTERNREF_NN => "ExternRef",
+                    ValType::EXNREF | ValType::EXNREF_NN | ValType::NULLEXNREF | ValType::NULLEXNREF_NN => "ExnRef",
+                    _ => "AnyRef",
+                };
+                if res == interp::NULL_REF { out!("{}(None)", kind)? } else { out!("{}(Some(..))", kind)? }
+            }
         }
     }
+    Ok(())
 }
 
 /// A value type as rsxtk 1.0 printed it (`info` and `mod` show these; kept across the engine switch).
@@ -821,7 +874,27 @@ fn type_name(ty: &ValType) -> String {
         ValType::F32 => "f32".into(),
         ValType::F64 => "f64".into(),
         ValType::V128 => "v128".into(),
-        _ => format!("{:?}", ty).to_lowercase(),
+        // A reference as wasmtime wrote it in 1.0: `(ref null func)`, `(ref extern)`, … (the switch had
+        // printed wasmrt's `funcref`; review B of the wasmrt switch).
+        _ => {
+            let (heap, nullable) = match *ty {
+                ValType::FUNCREF => ("func", true), ValType::FUNCREF_NN => ("func", false),
+                ValType::EXTERNREF => ("extern", true), ValType::EXTERNREF_NN => ("extern", false),
+                ValType::ANYREF => ("any", true), ValType::ANYREF_NN => ("any", false),
+                ValType::EQREF => ("eq", true), ValType::EQREF_NN => ("eq", false),
+                ValType::I31REF => ("i31", true), ValType::I31REF_NN => ("i31", false),
+                ValType::STRUCTREF => ("struct", true), ValType::STRUCTREF_NN => ("struct", false),
+                ValType::ARRAYREF => ("array", true), ValType::ARRAYREF_NN => ("array", false),
+                ValType::EXNREF => ("exn", true), ValType::EXNREF_NN => ("exn", false),
+                ValType::NULLREF => ("none", true), ValType::NULLREF_NN => ("none", false),
+                ValType::NULLFUNCREF => ("nofunc", true), ValType::NULLFUNCREF_NN => ("nofunc", false),
+                ValType::NULLEXTERNREF => ("noextern", true), ValType::NULLEXTERNREF_NN => ("noextern", false),
+                ValType::NULLEXNREF => ("noexn", true), ValType::NULLEXNREF_NN => ("noexn", false),
+                // A reference to a type the module defines: wasmrt's own form, `(ref null … #index)`.
+                _ => return format!("{:?}", ty),
+            };
+            format!("(ref {}{})", if nullable { "null " } else { "" }, heap)
+        }
     }
 }
 
@@ -829,10 +902,10 @@ fn print_info(engine: &Engine, path: &Path) -> Result<()> {
     let module = load_module(engine, path)?;
     let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("unknown");
     
-    println!("\n📄 Module Info: {}", filename);
-    println!("────────────────────────────────────────");
+    out!("\n📄 Module Info: {}", filename)?;
+    out!("────────────────────────────────────────")?;
 
-    println!("🚀 User Callable Functions:");
+    out!("🚀 User Callable Functions:")?;
     let mut count = 0;
     for export in &module.exports {
         if let Extern::Func(func_type) = &export.ty {
@@ -840,14 +913,14 @@ fn print_info(engine: &Engine, path: &Path) -> Result<()> {
             let params: Vec<String> = func_type.params.iter().map(type_name).collect();
             let results: Vec<String> = func_type.results.iter().map(type_name).collect();
             let res_str = if results.is_empty() { String::new() } else { format!(" -> {}", results.join(", ")) };
-            println!("  - {}({}){}", export.name, params.join(", "), res_str);
+            out!("  - {}({}){}", export.name, params.join(", "), res_str)?;
         }
     }
-    if count == 0 { println!("  (None)"); }
+    if count == 0 { out!("  (None)")?; }
 
     let has_wasi = module.imports.iter().any(|i| i.module == "wasi_snapshot_preview1" || i.module.starts_with("wasi:"));
-    println!("\n🛠️  WASI Support: {}", if has_wasi { "Yes" } else { "No" });
-    println!("────────────────────────────────────────\n");
+    out!("\n🛠️  WASI Support: {}", if has_wasi { "Yes" } else { "No" })?;
+    out!("────────────────────────────────────────\n")?;
 
     Ok(())
 }
@@ -857,7 +930,7 @@ fn build_with_virtual_cargo(engine: &Engine, path: &Path) -> Result<PathBuf> {
     let (_, wasm_path) = build_and_cache_script(engine, &abs_path)?;
     let local_wasm = abs_path.with_extension("wasm");
     write_atomic(&local_wasm, &fs::read(wasm_path)?)?;
-    println!("🔨 Built: {}", local_wasm.display());
+    out!("🔨 Built: {}", local_wasm.display())?;
     Ok(local_wasm)
 }
 
@@ -869,9 +942,9 @@ fn convert_wasm_wat(input: &Path, output: Option<PathBuf>) -> Result<()> {
     if same_file(input, &out) {
         bail!("❌ The output '{}' is the input file; choose another name with -o.", out.display());
     }
-    let bytes = if is_wasm { wasmprinter::print_bytes(&data)?.into_bytes() } else { wat::parse_bytes(without_bom(&data))?.into_owned() };
+    let bytes = if is_wasm { wasmprinter::print_bytes(&data)?.into_bytes() } else { wat_to_wasm(&data)? };
     write_atomic(&out, &bytes)?;
-    println!("🔄 Converted to: {}", out.display());
+    out!("🔄 Converted to: {}", out.display())?;
     Ok(())
 }
 
@@ -892,11 +965,11 @@ fn edit_deps(path: &Path, crate_name: &str, version: Option<&str>) -> Result<()>
     });
     let edited = edit_manifest(&manifest, crate_name, version)?;
     if version.is_none() && edited.trim() == manifest.trim() {
-        println!("ℹ️ '{}' is not in the [dependencies] of {}; nothing changed.", crate_name, path.display());
+        out!("ℹ️ '{}' is not in the [dependencies] of {}; nothing changed.", crate_name, path.display())?;
         return Ok(());
     }
     rewrite_script(path, format!("---\n{}\n---\n{}", edited.trim(), code.trim_start()).as_bytes())?;
-    println!("✅ Manifest updated in {}", path.display());
+    out!("✅ Manifest updated in {}", path.display())?;
     Ok(())
 }
 
@@ -1202,21 +1275,21 @@ fn get_latest_version(crate_name: &str) -> Result<String> {
 fn create_resource_dir(path: Option<&Path>) -> Result<()> {
     let base = path.unwrap_or(Path::new("."));
     fs::create_dir_all(base.join("rsc"))?;
-    println!("📂 Created rsc/ folder.");
+    out!("📂 Created rsc/ folder.")?;
     Ok(())
 }
 
 fn clean_cache() -> Result<()> {
     let cache = std::env::current_dir()?.join(".tk");
-    if cache.exists() { fs::remove_dir_all(cache)?; println!("🗑️ Cache cleared."); }
+    if cache.exists() { fs::remove_dir_all(cache)?; out!("🗑️ Cache cleared.")?; }
     Ok(())
 }
 
 fn list_deps(path: &Path) -> Result<()> {
     let content = fs::read_to_string(path)?;
     match split_manifest(&content)? {
-        Some((manifest, _)) => println!("📦 Dependencies:\n{}", manifest.trim()),
-        None => println!("⚠️ No manifest found in this script."),
+        Some((manifest, _)) => out!("📦 Dependencies:\n{}", manifest.trim())?,
+        None => out!("⚠️ No manifest found in this script.")?,
     }
     Ok(())
 }
@@ -1227,14 +1300,14 @@ fn format_script(path: &Path) -> Result<()> {
     let (manifest, code) = match split_manifest(&content)? {
         Some(parts) => parts,
         None => {
-            println!("✨ No manifest detected. Injecting '---' header...");
+            out!("✨ No manifest detected. Injecting '---' header...")?;
             ("[dependencies]".to_string(), content.strip_prefix('\u{feff}').unwrap_or(&content).to_string())
         }
     };
     let formatted = rustfmt(&code)
         .map_err(|e| anyhow!("{}\n'{}' is unchanged.", e, path.display()))?;
     rewrite_script(path, format!("---\n{}\n---\n{}", manifest.trim(), formatted).as_bytes())?;
-    println!("✨ Formatted {}", path.display());
+    out!("✨ Formatted {}", path.display())?;
     Ok(())
 }
 
@@ -1318,6 +1391,6 @@ fn optimize_wasm(engine: &Engine, input: &Path, output: Option<PathBuf>) -> Resu
 fn benchmark_wasm(engine: &Engine, path: &Path, iterations: u32, sandbox: Sandbox) -> Result<()> {
     let start = Instant::now();
     for _ in 0..iterations { run_wasm(engine, path, sandbox)?; }
-    println!("📊 Avg Execution: {:?}", start.elapsed() / iterations);
+    out!("📊 Avg Execution: {:?}", start.elapsed() / iterations)?;
     Ok(())
 }
